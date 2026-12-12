@@ -1,0 +1,7 @@
+kvstore
+kvbench
+kvtest
+kvtest_tsan
+*.wal
+*.wal.tmp
+build/
