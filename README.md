@@ -40,8 +40,9 @@ filesystem for the log, so restart, crash and compaction behave like the native 
 - The browser can't listen on TCP or run threads, so `server.cpp` and the thread pool are left out, and
   `-DKV_NO_THREADS` turns the locks into no-ops (`src/sync.hpp`). Native builds keep real
   `std::shared_mutex` locks, checked by ThreadSanitizer.
-- `playground/wasm.test.mjs` runs the module in Node against real files and checks it gives the same
-  replies as the native protocol, replays the log, compacts, and recovers from torn records.
+- `playground/wasm.test.mjs` runs the module in Node through the same in-memory filesystem the page uses
+  and checks it gives the same replies as the native protocol, replays the log, compacts, and recovers
+  from torn records.
 - Writing those tests found a real bug: after recovering from a torn record, new writes were appended
   *after* the garbage bytes, so the next restart stopped at the garbage and lost them. Replay now truncates
   the log back to the last complete record, and rejects length fields that run past the end of the file

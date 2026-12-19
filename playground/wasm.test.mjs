@@ -1,38 +1,17 @@
-// Runs the WebAssembly build in Node (node:wasi with a real temp directory) and checks it
-// behaves like the native server: same replies, WAL replay on restart, compaction, and
-// recovery from a record torn by a crash.     node --test playground/
+// Runs the WebAssembly build through the same in-memory WASI filesystem the web page uses
+// (engine.js + @bjorn3/browser_wasi_shim) and checks it behaves like the native server:
+// same replies, WAL replay on restart, compaction, and recovery from torn records.
+// (Node's own experimental node:wasi segfaulted on GitHub's runners, so it isn't used.)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { WASI } from 'node:wasi'
-import { readFileSync, mkdtempSync, statSync, truncateSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
+import { boot } from './engine.js'
 
-const wasmBytes = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'kvstore.wasm'))
-const mod = await WebAssembly.compile(wasmBytes)
-
-async function boot(dir) {
-  const wasi = new WASI({ version: 'preview1', preopens: { '/data': dir } })
-  const inst = await WebAssembly.instantiate(mod, wasi.getImportObject())
-  wasi.initialize(inst)
-  const e = inst.exports
-  const enc = new TextEncoder()
-  const dec = new TextDecoder()
-  const loaded = e.kv_open()
-  const run = (line) => {
-    const bytes = enc.encode(line)
-    const p = e.kv_alloc(bytes.length)
-    new Uint8Array(e.memory.buffer, p, bytes.length).set(bytes)
-    const r = e.kv_exec(p, bytes.length)
-    e.kv_free(p)
-    return dec.decode(new Uint8Array(e.memory.buffer, r, e.kv_reply_len()))
-  }
-  return { loaded, run, close: () => e.kv_close() }
-}
+const wasm = await WebAssembly.compile(readFileSync(new URL('./kvstore.wasm', import.meta.url)))
+const tornTail = (bytes, n) => bytes.slice(0, bytes.length - n) // a crash that lost the last n bytes
 
 test('commands give the same replies as the native protocol', async () => {
-  const kv = await boot(mkdtempSync(join(tmpdir(), 'kvw-')))
+  const kv = await boot(wasm, null)
   const cases = [
     ['PING', '+PONG'], ['SET artist Bereket', '+OK'], ['GET artist', '$Bereket'],
     ['SET msg hello world  with spaces', '+OK'], ['GET msg', '$hello world  with spaces'],
@@ -43,48 +22,49 @@ test('commands give the same replies as the native protocol', async () => {
   for (const [cmd, want] of cases) assert.equal(kv.run(cmd), want, cmd)
 })
 
-test('restart replays the write-ahead log; COMPACT shrinks it', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'kvw-'))
-  let kv = await boot(dir)
+test('restart replays the write-ahead log; COMPACT shrinks it (atomic rename)', async () => {
+  let kv = await boot(wasm, null)
   for (let i = 0; i < 50; i++) kv.run(`SET k${i % 5} v${i}`)
   kv.run('DEL k4')
-  const before = statSync(join(dir, 'kvstore.wal')).size
-  kv = await boot(dir) // no clean close: like a crash after the last write
+  const before = kv.walBytes().length
+  kv = await boot(wasm, kv.walBytes()) // new process, same log, no clean close: like a crash
   assert.equal(kv.loaded, 4)
   assert.equal(kv.run('GET k3'), '$v48')
   assert.equal(kv.run('GET k4'), 'NIL')
   assert.equal(kv.run('COMPACT'), ':4')
-  assert.ok(statSync(join(dir, 'kvstore.wal')).size < before / 5)
-  kv.close()
-  kv = await boot(dir)
+  assert.ok(kv.walBytes().length < before / 5)
+  kv = await boot(wasm, kv.walBytes())
   assert.equal(kv.run('GET k0'), '$v45')
 })
 
-test('a record torn by a crash is skipped, earlier data survives', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'kvw-'))
-  let kv = await boot(dir)
+test('a record torn by a crash is skipped and cut off; earlier data survives', async () => {
+  let kv = await boot(wasm, null)
   kv.run('SET a 1')
   kv.run('SET b 2')
-  kv.close()
-  const wal = join(dir, 'kvstore.wal')
-  truncateSync(wal, statSync(wal).size - 1) // chop the last byte of "SET b 2"
-  kv = await boot(dir)
+  const torn = tornTail(kv.walBytes(), 1)
+  kv = await boot(wasm, torn)
   assert.equal(kv.loaded, 1)
   assert.equal(kv.run('GET a'), '$1')
   assert.equal(kv.run('GET b'), 'NIL')
+  assert.equal(kv.walBytes().length, 10) // truncated back to the end of "SET a 1"
 })
 
 test('writes made after recovering from a torn record survive the next restart', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'kvw-'))
-  let kv = await boot(dir)
+  let kv = await boot(wasm, null)
   kv.run('SET a 1')
   kv.run('SET b 2')
-  kv.close()
-  const wal = join(dir, 'kvstore.wal')
-  truncateSync(wal, statSync(wal).size - 1)
-  kv = await boot(dir) // recovers: a=1, b lost
+  kv = await boot(wasm, tornTail(kv.walBytes(), 1))
   kv.run('SET c 3')
-  kv.close()
-  kv = await boot(dir)
+  kv = await boot(wasm, kv.walBytes())
   assert.equal(kv.run('GET c'), '$3')
+  assert.equal(kv.run('GET a'), '$1')
+})
+
+test('a torn header with garbage lengths does not crash the store', async () => {
+  let kv = await boot(wasm, null)
+  kv.run('SET a 1')
+  const bytes = new Uint8Array([...kv.walBytes(), 83, 255, 255, 255, 255, 255, 255, 255, 255])
+  kv = await boot(wasm, bytes)
+  assert.equal(kv.loaded, 1)
+  assert.equal(kv.run('GET a'), '$1')
 })

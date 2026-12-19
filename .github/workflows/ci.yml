@@ -19,7 +19,7 @@ jobs:
       - run: make wasm
       - run: npm ci
         working-directory: playground
-      - run: npm test     # the WebAssembly build, via node:wasi and via the browser's in-memory filesystem
+      - run: npm test     # the WebAssembly build, through the browser's in-memory filesystem
         working-directory: playground
       - run: npm run build
         working-directory: playground
