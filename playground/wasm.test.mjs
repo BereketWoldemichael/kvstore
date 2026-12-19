@@ -46,7 +46,7 @@ test('a record torn by a crash is skipped and cut off; earlier data survives', a
   assert.equal(kv.loaded, 1)
   assert.equal(kv.run('GET a'), '$1')
   assert.equal(kv.run('GET b'), 'NIL')
-  assert.equal(kv.walBytes().length, 10) // truncated back to the end of "SET a 1"
+  assert.equal(kv.walBytes().length, 11) // back to the end of "SET a 1": op + 2 lengths + key + value = 1+4+4+1+1
 })
 
 test('writes made after recovering from a torn record survive the next restart', async () => {
