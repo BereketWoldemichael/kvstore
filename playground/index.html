@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kvstore playground · C++ key-value store in your browser</title>
+<meta name="description" content="Try kvstore, a Redis-style key-value store in C++17 with a write-ahead log, compiled to WebAssembly.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="wrap">
+  <a class="back" href="https://bereketwoldemichael.github.io/">← Bereket Woldemichael</a>
+  <h1>kvstore <span>playground</span></h1>
+  <p class="lead">This is the real C++17 storage engine and command parser from
+    <a href="https://github.com/BereketWoldemichael/kvstore">kvstore</a>, compiled to WebAssembly
+    (<span id="wasm-size">47 KB</span>). Every write goes to a binary <b>write-ahead log</b> before memory,
+    exactly as on the server. Crash it and restart to watch the log replay.</p>
+</header>
+
+<main class="wrap grid">
+  <section class="panel term" aria-label="kvstore terminal">
+    <div class="panel-head"><b>Terminal</b><span class="muted" id="status">loading…</span></div>
+    <div class="out" id="out" role="log" aria-live="polite"></div>
+    <form id="form" class="prompt">
+      <label for="cmd">kvstore&gt;</label>
+      <input id="cmd" autocomplete="off" spellcheck="false" placeholder="SET user:1 Bereket" disabled>
+    </form>
+    <div class="chips" id="chips">
+      <button data-cmd="SET user:1 Bereket">SET user:1 Bereket</button>
+      <button data-cmd="GET user:1">GET user:1</button>
+      <button data-cmd="SET city San Jose, CA">SET city San Jose, CA</button>
+      <button data-cmd="DEL user:1">DEL user:1</button>
+      <button data-cmd="SIZE">SIZE</button>
+      <button data-cmd="PING">PING</button>
+    </div>
+  </section>
+
+  <section class="panel wal" aria-label="Write-ahead log">
+    <div class="panel-head"><b>Write-ahead log</b><span class="muted" id="wal-meta"></span></div>
+    <div class="actions">
+      <button id="restart" title="Start a new process: the store is empty in memory and rebuilt by replaying the log">⟳ Restart (replay log)</button>
+      <button id="crash" title="Simulate power loss halfway through writing a record, then restart">⚡ Crash mid-write</button>
+      <button id="compact" title="Rewrite the log with one record per live key, then swap it in with an atomic rename()">Compact</button>
+      <button id="reset" class="ghost">Reset</button>
+    </div>
+    <div class="records" id="records"></div>
+    <p class="fmt">Record format: <code>op</code> (1 byte, <code>S</code>/<code>D</code>) · <code>key_len</code> (u32) ·
+      <code>val_len</code> (u32) · key bytes · value bytes</p>
+  </section>
+</main>
+
+<section class="wrap explain">
+  <h2>What's going on</h2>
+  <ul>
+    <li><b>Same code as the server.</b> <code>src/store.cpp</code> and <code>src/protocol.cpp</code> are compiled with
+      zig (<code>make wasm</code>). The browser can't listen on TCP or run threads, so the socket server and thread pool are
+      left out, and locks compile to no-ops (<code>src/sync.hpp</code>). The native build keeps real
+      <code>shared_mutex</code> locks, checked by ThreadSanitizer in CI.</li>
+    <li><b>Durability you can watch.</b> The log is a real file in an in-memory WASI filesystem (saved in your browser).
+      <i>Restart</i> throws away the process and rebuilds memory from the log. <i>Crash mid-write</i> leaves half a record
+      at the end, the way a power cut would. On restart the torn record is skipped and cut off, so later writes stay readable.</li>
+    <li><b>On the real server</b> this runs behind a thread pool on POSIX sockets: ~345K ops/sec, or ~850K pipelined,
+      with 10 µs p50 latency. <a href="https://github.com/BereketWoldemichael/kvstore#benchmarks">See the benchmarks</a>.</li>
+  </ul>
+</section>
+<footer class="wrap muted">Built by <a href="https://bereketwoldemichael.github.io/">Bereket Woldemichael</a> ·
+  <a href="https://github.com/BereketWoldemichael/kvstore">Source on GitHub</a></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

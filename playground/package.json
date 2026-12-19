@@ -1,0 +1,11 @@
+{
+  "name": "kvstore-playground",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild app.js --bundle --minify --format=esm --outfile=dist/app.js && cp index.html style.css kvstore.wasm dist/",
+    "test": "node --test wasm.test.mjs shim.test.mjs"
+  },
+  "dependencies": { "@bjorn3/browser_wasi_shim": "^0.4.2" },
+  "devDependencies": { "esbuild": "^0.25.0" }
+}

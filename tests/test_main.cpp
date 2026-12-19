@@ -69,6 +69,28 @@ TEST(truncated_wal_record_is_ignored) {
     CHECK(s.size() == 1);
 }
 
+TEST(writes_after_torn_record_survive_restart) {
+    // Regression: new records used to be appended after the torn bytes, so the next
+    // replay stopped at the garbage and lost them.
+    auto p = tmp_wal("torn_then_write");
+    { kv::Store s(p); s.set("a", "1"); }
+    { std::ofstream f(p, std::ios::binary | std::ios::app); f.write("S\x05\0\0", 4); }  // torn header
+    { kv::Store s(p); s.set("c", "3"); }
+    kv::Store s(p);
+    CHECK(s.get("a") == "1");
+    CHECK(s.get("c") == "3");
+    CHECK(s.size() == 2);
+}
+
+TEST(garbage_lengths_in_torn_header_do_not_allocate) {
+    auto p = tmp_wal("garbage_len");
+    { kv::Store s(p); s.set("a", "1"); }
+    { std::ofstream f(p, std::ios::binary | std::ios::app); f.write("S\xff\xff\xff\xff\xff\xff\xff\xff", 9); }
+    kv::Store s(p);  // would try to allocate ~8 GB without the length check
+    CHECK(s.get("a") == "1");
+    CHECK(s.size() == 1);
+}
+
 TEST(compaction_shrinks_log_and_keeps_data) {
     auto p = tmp_wal("compact");
     {

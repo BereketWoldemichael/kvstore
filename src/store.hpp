@@ -11,11 +11,11 @@
 #include <array>
 #include <cstdio>
 #include <functional>
-#include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <unordered_map>
+
+#include "sync.hpp"
 
 namespace kv {
 
@@ -39,7 +39,7 @@ public:
 private:
     static constexpr size_t kShards = 16;
     struct Shard {
-        mutable std::shared_mutex mu;
+        mutable SharedMutex mu;
         std::unordered_map<std::string, std::string> map;
     };
 
@@ -53,7 +53,7 @@ private:
     std::string wal_path_;
     bool sync_;
     std::FILE* wal_ = nullptr;
-    std::mutex wal_mu_;   // WAL appends must not interleave
+    Mutex wal_mu_;   // WAL appends must not interleave
 };
 
 }  // namespace kv

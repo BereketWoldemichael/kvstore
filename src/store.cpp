@@ -9,7 +9,8 @@ namespace kv {
 
 // WAL record format (binary, length-prefixed so keys/values can contain any bytes):
 //   op (1 byte: 'S' or 'D') | key_len (u32) | val_len (u32) | key bytes | value bytes
-// A crash mid-write leaves a truncated last record; replay stops there and ignores it.
+// A crash mid-write leaves a truncated last record; replay stops there, ignores it, and
+// truncates the file back to the last complete record so later appends stay readable.
 
 Store::Store(std::string wal_path, bool sync) : wal_path_(std::move(wal_path)), sync_(sync) {
     if (wal_path_.empty()) return;
@@ -25,7 +26,7 @@ Store::~Store() {
 void Store::append_wal(char op, const std::string& key, const std::string& value) {
     if (!wal_) return;
     uint32_t kl = key.size(), vl = value.size();
-    std::lock_guard<std::mutex> lock(wal_mu_);
+    MutexLock lock(wal_mu_);
     std::fwrite(&op, 1, 1, wal_);
     std::fwrite(&kl, sizeof kl, 1, wal_);
     std::fwrite(&vl, sizeof vl, 1, wal_);
@@ -38,12 +39,19 @@ void Store::append_wal(char op, const std::string& key, const std::string& value
 void Store::replay_wal() {
     std::FILE* f = std::fopen(wal_path_.c_str(), "rb");
     if (!f) return;  // first run, no log yet
+    std::fseek(f, 0, SEEK_END);
+    const long file_size = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+
+    long good = 0;  // end of the last complete record
     char op;
     uint32_t kl, vl;
     std::string key, value;
     while (std::fread(&op, 1, 1, f) == 1 &&
            std::fread(&kl, sizeof kl, 1, f) == 1 &&
            std::fread(&vl, sizeof vl, 1, f) == 1) {
+        // A torn header can hold garbage lengths; never allocate past the end of the file.
+        if (uint64_t(kl) + vl > uint64_t(file_size - std::ftell(f))) break;
         key.resize(kl);
         value.resize(vl);
         if (std::fread(key.data(), 1, kl, f) != kl || std::fread(value.data(), 1, vl, f) != vl)
@@ -51,20 +59,26 @@ void Store::replay_wal() {
         auto& s = shard_for(key);
         if (op == 'S') s.map[key] = value;
         else if (op == 'D') s.map.erase(key);
+        good = std::ftell(f);
     }
     std::fclose(f);
+
+    // Cut off a torn tail. Otherwise new records would be appended after the garbage and
+    // the next replay would stop at the garbage and silently drop them.
+    if (good < file_size && truncate(wal_path_.c_str(), good) != 0)
+        throw std::runtime_error("cannot truncate torn WAL: " + wal_path_);
 }
 
 void Store::set(const std::string& key, const std::string& value) {
     append_wal('S', key, value);
     auto& s = shard_for(key);
-    std::unique_lock lock(s.mu);
+    WriteLock lock(s.mu);
     s.map[key] = value;
 }
 
 std::optional<std::string> Store::get(const std::string& key) const {
     auto& s = shard_for(key);
-    std::shared_lock lock(s.mu);
+    ReadLock lock(s.mu);
     auto it = s.map.find(key);
     if (it == s.map.end()) return std::nullopt;
     return it->second;
@@ -73,18 +87,18 @@ std::optional<std::string> Store::get(const std::string& key) const {
 bool Store::del(const std::string& key) {
     auto& s = shard_for(key);
     {
-        std::shared_lock lock(s.mu);
+        ReadLock lock(s.mu);
         if (!s.map.count(key)) return false;
     }
     append_wal('D', key, "");
-    std::unique_lock lock(s.mu);
+    WriteLock lock(s.mu);
     return s.map.erase(key) > 0;
 }
 
 size_t Store::size() const {
     size_t n = 0;
     for (auto& s : shards_) {
-        std::shared_lock lock(s.mu);
+        ReadLock lock(s.mu);
         n += s.map.size();
     }
     return n;
@@ -92,9 +106,9 @@ size_t Store::size() const {
 
 size_t Store::compact() {
     if (wal_path_.empty()) return 0;
-    std::lock_guard<std::mutex> wlock(wal_mu_);
+    MutexLock wlock(wal_mu_);
     // Lock every shard so no writes happen while we snapshot.
-    std::vector<std::unique_lock<std::shared_mutex>> locks;
+    std::vector<WriteLock> locks;
     for (auto& s : shards_) locks.emplace_back(s.mu);
 
     std::string tmp = wal_path_ + ".tmp";

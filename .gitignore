@@ -5,3 +5,6 @@ kvtest_tsan
 *.wal
 *.wal.tmp
 build/
+playground/node_modules/
+playground/dist/
+playground/kvstore.wasm
